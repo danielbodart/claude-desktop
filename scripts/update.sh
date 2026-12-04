@@ -6,8 +6,9 @@
 # taken on trust from an unauthenticated fetch. The chain is:
 #
 #   anthropic-archive-keyring.asc  (in this repo, fingerprint asserted below)
-#     -> dists/stable/InRelease    (detached-inline PGP signature, verified)
-#          -> main/binary-$arch/Packages  (SHA256 listed in InRelease, checked)
+#     -> dists/stable/InRelease    (inline PGP signature, verified), or
+#        dists/stable/Release + Release.gpg (detached signature, verified)
+#          -> main/binary-$arch/Packages  (SHA256 listed in the signed Release, checked)
 #               -> pool/.../*.deb        (SHA256 listed in Packages, recorded)
 #
 # So the hash that ends up in sources.json is the hash Anthropic signed, not
@@ -58,16 +59,40 @@ assert_pinned_key() {
   log "signing key $KEY_FINGERPRINT"
 }
 
-# Verify the inline signature and return the signed body on stdout.
-verify_inrelease() {
-  local inrelease="$1" keyring="$2"
-  gpgv --keyring "$keyring" "$inrelease" 2>&1 >/dev/null |
-    grep -q '^gpgv: Good signature' ||
-    die "InRelease signature does not verify against the pinned key"
+# Succeed only if gpgv reports a valid signature made by the pinned key.
+# Reads gpgv's machine-readable status lines rather than its human-readable
+# output, which is translated under non-English locales. VALIDSIG's last
+# field is the primary key fingerprint, so a signing subkey still matches.
+# Arguments are passed straight to gpgv after the keyring.
+gpgv_pinned() {
+  local keyring="$1"; shift
+  gpgv --status-fd 1 --keyring "$keyring" "$@" 2>/dev/null |
+    awk -v want="$KEY_FINGERPRINT" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && $NF == want {ok = 1} END {exit !ok}'
+}
 
-  # Strip the PGP armour to leave the signed body: everything between the
-  # blank line after the "Hash:" headers and the signature block.
-  awk '/^-----BEGIN PGP SIGNATURE-----$/ {exit} seen {print} /^$/ {seen=1}' "$inrelease"
+# Fetch the suite's Release metadata, verify its signature against the pinned
+# key, and print the signed body on stdout. Debian repositories may publish an
+# inline-signed InRelease, a detached Release + Release.gpg pair, or both;
+# Anthropic's has published each at different times. Either way, only bytes
+# covered by a valid signature from the pinned key reach the caller.
+fetch_signed_release() {
+  local workdir="$1" keyring="$2" base="$REPO_URL/dists/$SUITE"
+
+  log "fetching $base/InRelease"
+  if fetch "$base/InRelease" >"$workdir/InRelease" 2>/dev/null; then
+    gpgv_pinned "$keyring" --output "$workdir/Release.signed" "$workdir/InRelease" ||
+      die "InRelease signature does not verify against the pinned key"
+    log "InRelease signature verified"
+  else
+    log "no InRelease; fetching $base/Release and Release.gpg"
+    fetch "$base/Release" >"$workdir/Release.signed"
+    fetch "$base/Release.gpg" >"$workdir/Release.gpg"
+    gpgv_pinned "$keyring" "$workdir/Release.gpg" "$workdir/Release.signed" ||
+      die "Release.gpg signature does not verify against the pinned key"
+    log "Release signature verified"
+  fi
+
+  cat "$workdir/Release.signed"
 }
 
 # Field of a Release file's SHA256 section for a given path.
@@ -144,12 +169,8 @@ USAGE
 
   gpg --dearmor <"$KEYRING_ASC" >"$workdir/keyring.gpg"
 
-  log "fetching $REPO_URL/dists/$SUITE/InRelease"
-  fetch "$REPO_URL/dists/$SUITE/InRelease" >"$workdir/InRelease"
-
   local release
-  release="$(verify_inrelease "$workdir/InRelease" "$workdir/keyring.gpg")"
-  log "InRelease signature verified"
+  release="$(fetch_signed_release "$workdir" "$workdir/keyring.gpg")"
 
   # A repository whose index has expired is a repository whose publisher has
   # stopped attesting to it. Warn rather than fail: a lapsed Valid-Until is
@@ -174,7 +195,7 @@ USAGE
     local index_path="$COMPONENT/binary-$arch/Packages"
     local expected_sha
     expected_sha="$(release_sha256 "$release" "$index_path")"
-    [ -n "$expected_sha" ] || die "InRelease lists no SHA256 for $index_path"
+    [ -n "$expected_sha" ] || die "signed Release lists no SHA256 for $index_path"
 
     log "fetching $index_path"
     fetch "$REPO_URL/dists/$SUITE/$index_path" >"$workdir/Packages.$arch"
@@ -182,7 +203,7 @@ USAGE
     local actual_sha
     actual_sha="$(sha256sum "$workdir/Packages.$arch" | cut -d' ' -f1)"
     [ "$actual_sha" = "$expected_sha" ] ||
-      die "$index_path hash mismatch: got $actual_sha, InRelease signed $expected_sha"
+      die "$index_path hash mismatch: got $actual_sha, Release signed $expected_sha"
 
     local packages version filename size sha256
     packages="$(cat "$workdir/Packages.$arch")"
@@ -199,7 +220,7 @@ USAGE
     size_of[$system]="$size"
     hash_of[$system]="$(nix hash convert --hash-algo sha256 --to sri "$sha256")"
 
-    log "$arch: $version ($index_path verified against InRelease)"
+    log "$arch: $version ($index_path verified against signed Release)"
   done
 
   # One version attribute covers both architectures, so a release that is

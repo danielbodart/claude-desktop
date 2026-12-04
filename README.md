@@ -98,8 +98,8 @@ unauthenticated link in it:
 | Step | Verified by |
 | --- | --- |
 | `anthropic-archive-keyring.asc` in this repository | Fingerprint `31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE`, asserted by `scripts/update.sh` |
-| `dists/stable/InRelease` | PGP signature, checked with `gpgv` against that key |
-| `main/binary-$arch/Packages` | SHA256 listed in the signed `InRelease` |
+| `dists/stable/InRelease`, or `Release` + `Release.gpg` | PGP signature (inline or detached), checked with `gpgv` against that key |
+| `main/binary-$arch/Packages` | SHA256 listed in the signed `Release` |
 | `pool/.../claude-desktop_*.deb` | SHA256 listed in `Packages`, recorded in `sources.json` |
 | The bytes Nix downloads | The hash in `sources.json`, checked by `fetchurl` |
 
