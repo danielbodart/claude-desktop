@@ -182,6 +182,13 @@ USAGE
     warn "repository index expired at $valid_until"
   fi
 
+  # With Acquire-By-Hash the repository also publishes every index under
+  # by-hash/SHA256/<its hash>, which is what apt fetches. The plain path is
+  # not updated atomically with Release and can serve the previous index for
+  # hours after a new Release is signed; the by-hash path cannot.
+  local acquire_by_hash
+  acquire_by_hash="$(awk -F': ' '/^Acquire-By-Hash: / {print $2; exit}' <<<"$release")"
+
   local current_version
   current_version="$(jq -r '.version' "$SOURCES_JSON" 2>/dev/null || echo "none")"
 
@@ -197,8 +204,13 @@ USAGE
     expected_sha="$(release_sha256 "$release" "$index_path")"
     [ -n "$expected_sha" ] || die "signed Release lists no SHA256 for $index_path"
 
-    log "fetching $index_path"
-    fetch "$REPO_URL/dists/$SUITE/$index_path" >"$workdir/Packages.$arch"
+    local index_url="$REPO_URL/dists/$SUITE/$index_path"
+    if [ "$acquire_by_hash" = yes ]; then
+      index_url="$REPO_URL/dists/$SUITE/$COMPONENT/binary-$arch/by-hash/SHA256/$expected_sha"
+    fi
+
+    log "fetching ${index_url#"$REPO_URL/dists/$SUITE/"}"
+    fetch "$index_url" >"$workdir/Packages.$arch"
 
     local actual_sha
     actual_sha="$(sha256sum "$workdir/Packages.$arch" | cut -d' ' -f1)"
