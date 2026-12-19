@@ -6,8 +6,8 @@
 # taken on trust from an unauthenticated fetch. The chain is:
 #
 #   anthropic-archive-keyring.asc  (in this repo, fingerprint asserted below)
-#     -> dists/stable/InRelease    (inline PGP signature, verified), or
-#        dists/stable/Release + Release.gpg (detached signature, verified)
+#     -> dists/stable/Release + Release.gpg (detached signature, verified),
+#        or dists/stable/InRelease (inline signature, verified) as a fallback
 #          -> main/binary-$arch/Packages  (SHA256 listed in the signed Release, checked)
 #               -> pool/.../*.deb        (SHA256 listed in Packages, recorded)
 #
@@ -71,28 +71,42 @@ gpgv_pinned() {
 }
 
 # Fetch the suite's Release metadata, verify its signature against the pinned
-# key, and print the signed body on stdout. Debian repositories may publish an
-# inline-signed InRelease, a detached Release + Release.gpg pair, or both;
-# Anthropic's has published each at different times. Either way, only bytes
-# covered by a valid signature from the pinned key reach the caller.
+# key, and print the signed body on stdout. Only bytes covered by a valid
+# signature from the pinned key reach the caller.
+#
+# The detached Release + Release.gpg pair comes first. Anthropic's InRelease
+# returned 404 from 2026-12-03 to 2026-12-17, and since 2026-12-18 it carries
+# a bad signature (a binary-mode signature over Release without its final
+# newline, wrapped in cleartext armour). The pair verified throughout. The
+# inline InRelease is used only when the pair is absent or does not verify,
+# and then under the same pinned-key check.
+#
+# Runs inside a command substitution, where bash clears errexit, so every
+# step checks its own result.
 fetch_signed_release() {
   local workdir="$1" keyring="$2" base="$REPO_URL/dists/$SUITE"
 
-  log "fetching $base/InRelease"
-  if fetch "$base/InRelease" >"$workdir/InRelease" 2>/dev/null; then
-    gpgv_pinned "$keyring" --output "$workdir/Release.signed" "$workdir/InRelease" ||
-      die "InRelease signature does not verify against the pinned key"
-    log "InRelease signature verified"
+  log "fetching $base/Release and Release.gpg"
+  if fetch "$base/Release" >"$workdir/Release" 2>/dev/null &&
+    fetch "$base/Release.gpg" >"$workdir/Release.gpg" 2>/dev/null; then
+    if gpgv_pinned "$keyring" "$workdir/Release.gpg" "$workdir/Release"; then
+      log "Release signature verified"
+      cat "$workdir/Release"
+      return
+    fi
+    warn "Release.gpg does not verify against the pinned key; trying InRelease"
   else
-    log "no InRelease; fetching $base/Release and Release.gpg"
-    fetch "$base/Release" >"$workdir/Release.signed"
-    fetch "$base/Release.gpg" >"$workdir/Release.gpg"
-    gpgv_pinned "$keyring" "$workdir/Release.gpg" "$workdir/Release.signed" ||
-      die "Release.gpg signature does not verify against the pinned key"
-    log "Release signature verified"
+    warn "no Release + Release.gpg; trying InRelease"
   fi
 
-  cat "$workdir/Release.signed"
+  log "fetching $base/InRelease"
+  fetch "$base/InRelease" >"$workdir/InRelease" ||
+    die "neither Release + Release.gpg nor InRelease could be fetched"
+  rm -f "$workdir/InRelease.signed"
+  gpgv_pinned "$keyring" --output "$workdir/InRelease.signed" "$workdir/InRelease" ||
+    die "neither Release.gpg nor InRelease verifies against the pinned key"
+  log "InRelease signature verified"
+  cat "$workdir/InRelease.signed"
 }
 
 # Field of a Release file's SHA256 section for a given path.
