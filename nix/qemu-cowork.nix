@@ -45,7 +45,7 @@
     enableDocs = false;
     enableTools = false;
   }
-  # Braille display support (brlapi) arrived after nixos-26.05; off where
+  # Braille display support (brlapi) is not in every nixpkgs qemu; off where
   # the qemu being overridden has it.
   // lib.optionalAttrs (lib.functionArgs qemu.override ? brlttySupport) {
     brlttySupport = false;
